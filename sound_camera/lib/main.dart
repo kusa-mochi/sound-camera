@@ -1,121 +1,296 @@
+import 'dart:async';
+
+import 'package:camera/camera.dart';
 import 'package:material_ui/material_ui.dart';
+
+typedef CameraLoader = Future<List<CameraDescription>> Function();
 
 void main() {
   runApp(const MyApp());
 }
 
 class MyApp extends StatelessWidget {
-  const MyApp({super.key});
+  const MyApp({super.key, this.cameraLoader = availableCameras});
 
-  // This widget is the root of your application.
+  final CameraLoader cameraLoader;
+
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Flutter Demo',
+      title: 'Sound Camera',
+      debugShowCheckedModeBanner: false,
       theme: ThemeData(
-        // This is the theme of your application.
-        //
-        // TRY THIS: Try running your application with "flutter run". You'll see
-        // the application has a purple toolbar. Then, without quitting the app,
-        // try changing the seedColor in the colorScheme below to Colors.green
-        // and then invoke "hot reload" (save your changes or press the "hot
-        // reload" button in a Flutter-supported IDE, or press "r" if you used
-        // the command line to start the app).
-        //
-        // Notice that the counter didn't reset back to zero; the application
-        // state is not lost during the reload. To reset the state, use hot
-        // restart instead.
-        //
-        // This works for code too, not just values: Most code changes can be
-        // tested with just a hot reload.
-        colorScheme: .fromSeed(seedColor: Colors.deepPurple),
+        colorScheme: ColorScheme.fromSeed(seedColor: Colors.blue),
       ),
-      home: const MyHomePage(title: 'Flutter Demo Home Page'),
+      home: CameraScreen(cameraLoader: cameraLoader),
     );
   }
 }
 
-class MyHomePage extends StatefulWidget {
-  const MyHomePage({super.key, required this.title});
+class CameraScreen extends StatefulWidget {
+  const CameraScreen({super.key, required this.cameraLoader});
 
-  // This widget is the home page of your application. It is stateful, meaning
-  // that it has a State object (defined below) that contains fields that affect
-  // how it looks.
-
-  // This class is the configuration for the state. It holds the values (in this
-  // case the title) provided by the parent (in this case the App widget) and
-  // used by the build method of the State. Fields in a Widget subclass are
-  // always marked "final".
-
-  final String title;
+  final CameraLoader cameraLoader;
 
   @override
-  State<MyHomePage> createState() => _MyHomePageState();
+  State<CameraScreen> createState() => _CameraScreenState();
 }
 
-class _MyHomePageState extends State<MyHomePage> {
-  int _counter = 0;
+class _CameraScreenState extends State<CameraScreen>
+    with WidgetsBindingObserver {
+  static const int _minimumTempo = 10;
+  static const int _maximumTempo = 300;
 
-  void _incrementCounter() {
-    setState(() {
-      // This call to setState tells the Flutter framework that something has
-      // changed in this State, which causes it to rerun the build method below
-      // so that the display can reflect the updated values. If we changed
-      // _counter without calling setState(), then the build method would not be
-      // called again, and so nothing would appear to happen.
-      _counter++;
+  CameraController? _controller;
+  Object? _error;
+  bool _isLoading = true;
+  bool _isDisposed = false;
+  int _tempo = 100;
+  Future<void> _cameraOperations = Future<void>.value();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _enqueueCameraOperation(_initializeCamera);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive) {
+      _enqueueCameraOperation(_releaseCamera);
+    } else if (state == AppLifecycleState.resumed) {
+      _enqueueCameraOperation(_initializeCamera);
+    }
+  }
+
+  @override
+  void dispose() {
+    _isDisposed = true;
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_cameraOperations.then((_) => _releaseCamera()));
+    super.dispose();
+  }
+
+  void _enqueueCameraOperation(Future<void> Function() operation) {
+    _cameraOperations = _cameraOperations.then((_) async {
+      if (_isDisposed) {
+        return;
+      }
+      await operation();
     });
+  }
+
+  Future<void> _initializeCamera() async {
+    if (_controller?.value.isInitialized ?? false) {
+      return;
+    }
+
+    if (mounted) {
+      setState(() {
+        _isLoading = true;
+        _error = null;
+      });
+    }
+
+    CameraController? controller;
+
+    try {
+      final cameras = await widget.cameraLoader();
+      if (!mounted || _isDisposed) {
+        return;
+      }
+      if (cameras.isEmpty) {
+        throw CameraException(
+          'NoCameraAvailable',
+          'No camera is available on this device.',
+        );
+      }
+
+      final camera = cameras.firstWhere(
+        (camera) => camera.lensDirection == CameraLensDirection.back,
+        orElse: () => cameras.first,
+      );
+
+      controller = CameraController(
+        camera,
+        ResolutionPreset.medium,
+        enableAudio: false,
+      );
+      await controller.initialize();
+
+      if (!mounted || _isDisposed) {
+        await _disposeController(controller);
+        return;
+      }
+
+      _controller = controller;
+      controller = null;
+      setState(() {
+        _isLoading = false;
+      });
+    } catch (error) {
+      await _disposeController(controller);
+      if (!mounted || _isDisposed) {
+        return;
+      }
+      setState(() {
+        _error = error;
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _releaseCamera() async {
+    final controller = _controller;
+    _controller = null;
+    await _disposeController(controller);
+  }
+
+  Future<void> _disposeController(CameraController? controller) async {
+    if (controller == null) {
+      return;
+    }
+
+    try {
+      await controller.dispose();
+    } catch (error, stackTrace) {
+      FlutterError.reportError(
+        FlutterErrorDetails(
+          exception: error,
+          stack: stackTrace,
+          library: 'sound_camera',
+          context: ErrorDescription('while disposing the camera controller'),
+        ),
+      );
+    }
+  }
+
+  String _cameraErrorMessage(Object error) {
+    if (error is! CameraException) {
+      return 'カメラを開始できませんでした。';
+    }
+
+    return switch (error.code) {
+      'NoCameraAvailable' => '利用可能なカメラがありません。',
+      'CameraAccessDeniedWithoutPrompt' =>
+        'カメラへのアクセスが許可されていません。端末の設定から許可してください。',
+      'CameraAccessDenied' => 'カメラへのアクセスが拒否されました。',
+      'CameraAccessRestricted' => 'カメラへのアクセスが制限されています。',
+      _ => 'カメラを開始できませんでした。',
+    };
   }
 
   @override
   Widget build(BuildContext context) {
-    // This method is rerun every time setState is called, for instance as done
-    // by the _incrementCounter method above.
-    //
-    // The Flutter framework has been optimized to make rerunning build methods
-    // fast, so that you can just rebuild anything that needs updating rather
-    // than having to individually change instances of widgets.
     return Scaffold(
-      appBar: AppBar(
-        // TRY THIS: Try changing the color here to a specific color (to
-        // Colors.amber, perhaps?) and trigger a hot reload to see the AppBar
-        // change color while the other colors stay the same.
-        backgroundColor: Theme.of(context).colorScheme.inversePrimary,
-        // Here we take the value from the MyHomePage object that was created by
-        // the App.build method, and use it to set our appbar title.
-        title: Text(widget.title),
-      ),
-      body: Center(
-        // Center is a layout widget. It takes a single child and positions it
-        // in the middle of the parent.
+      body: SafeArea(
         child: Column(
-          // Column is also a layout widget. It takes a list of children and
-          // arranges them vertically. By default, it sizes itself to fit its
-          // children horizontally, and tries to be as tall as its parent.
-          //
-          // Column has various properties to control how it sizes itself and
-          // how it positions its children. Here we use mainAxisAlignment to
-          // center the children vertically; the main axis here is the vertical
-          // axis because Columns are vertical (the cross axis would be
-          // horizontal).
-          //
-          // TRY THIS: Invoke "debug painting" (choose the "Toggle Debug Paint"
-          // action in the IDE, or press "p" in the console), to see the
-          // wireframe for each widget.
-          mainAxisAlignment: .center,
           children: [
-            const Text('You have pushed the button this many times:'),
-            Text(
-              '$_counter',
-              style: Theme.of(context).textTheme.headlineMedium,
+            Expanded(
+              child: ColoredBox(
+                key: const Key('camera-preview-region'),
+                color: Colors.black,
+                child: _buildCameraRegion(),
+              ),
+            ),
+            Expanded(
+              child: ColoredBox(
+                key: const Key('under-construction-region'),
+                color: Theme.of(context).scaffoldBackgroundColor,
+                child: Padding(
+                  key: const Key('tempo-control-region'),
+                  padding: const EdgeInsets.all(24),
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Text(
+                        'テンポ',
+                        style: Theme.of(context).textTheme.titleLarge,
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        '$_tempo',
+                        style: Theme.of(context).textTheme.headlineMedium,
+                      ),
+                      Slider(
+                        key: const Key('tempo-slider'),
+                        value: _tempo.toDouble(),
+                        min: _minimumTempo.toDouble(),
+                        max: _maximumTempo.toDouble(),
+                        divisions: _maximumTempo - _minimumTempo,
+                        label: '$_tempo',
+                        onChanged: (value) {
+                          setState(() {
+                            _tempo = value.round();
+                          });
+                        },
+                      ),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text('$_minimumTempo'),
+                          Text('$_maximumTempo'),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             ),
           ],
         ),
       ),
-      floatingActionButton: FloatingActionButton(
-        onPressed: _incrementCounter,
-        tooltip: 'Increment',
-        child: const Icon(Icons.add),
+    );
+  }
+
+  Widget _buildCameraRegion() {
+    final controller = _controller;
+    if (controller?.value.isInitialized ?? false) {
+      final isLandscape =
+          MediaQuery.orientationOf(context) == Orientation.landscape;
+      final previewAspectRatio = isLandscape
+          ? controller!.value.aspectRatio
+          : 1 / controller!.value.aspectRatio;
+
+      return FittedBox(
+        fit: BoxFit.cover,
+        clipBehavior: Clip.hardEdge,
+        child: SizedBox(
+          width: previewAspectRatio,
+          height: 1,
+          child: CameraPreview(controller),
+        ),
+      );
+    }
+
+    if (_isLoading) {
+      return const Center(
+        child: CircularProgressIndicator(color: Colors.white),
+      );
+    }
+
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              _cameraErrorMessage(_error ?? 'Unknown camera error'),
+              style: Theme.of(context).textTheme.bodyLarge
+                  ?.copyWith(color: Colors.white),
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 16),
+            FilledButton(
+              onPressed: () {
+                _enqueueCameraOperation(_initializeCamera);
+              },
+              child: const Text('再試行'),
+            ),
+          ],
+        ),
       ),
     );
   }

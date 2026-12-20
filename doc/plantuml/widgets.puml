@@ -1,0 +1,94 @@
+@startuml widgets
+title Sound Camera ウィジェット呼出関係
+
+top to bottom direction
+skinparam shadowing false
+skinparam linetype ortho
+skinparam defaultFontName "sans-serif"
+skinparam ArrowColor #546E7A
+skinparam ArrowThickness 1.2
+skinparam packageStyle rectangle
+skinparam rectangle {
+  RoundCorner 8
+  BorderColor #546E7A
+  FontColor #263238
+}
+
+rectangle "main()\nrunApp()" as Main #ECEFF1
+rectangle "MyApp\n<<StatelessWidget>>" as MyApp #DCEEFF
+rectangle "MaterialApp\n<<StatefulWidget>>" as MaterialApp #FFE3B3
+rectangle "CameraScreen\n<<StatefulWidget>>" as CameraScreen #FFE3B3
+rectangle "_CameraScreenState\nState(CameraScreen)\nWidgetsBindingObserver" as CameraScreenState #ECEFF1
+
+rectangle "Scaffold\n<<StatefulWidget>>" as Scaffold #FFE3B3
+rectangle "SafeArea\n<<StatelessWidget>>" as SafeArea #DCEEFF
+rectangle "Column\nメインレイアウト" as RootColumn #F5F5F5
+rectangle "Expanded\nカメラ領域" as CameraExpanded #F5F5F5
+rectangle "ColoredBox\ncamera-preview-region" as CameraBox #F5F5F5
+rectangle "_buildCameraRegion()" as BuildCameraRegion #ECEFF1
+rectangle "Expanded\n工事中領域" as ConstructionExpanded #F5F5F5
+rectangle "ColoredBox\nunder-construction-region" as ConstructionBox #F5F5F5
+rectangle "Center" as ConstructionCenter #F5F5F5
+rectangle "Text\n「工事中」\n<<StatelessWidget>>" as ConstructionText #DCEEFF
+
+rectangle "FittedBox" as PreviewFittedBox #F5F5F5
+rectangle "SizedBox" as PreviewSizedBox #F5F5F5
+rectangle "CameraPreview\n<<StatelessWidget>>" as CameraPreview #DCEEFF
+
+rectangle "Center" as LoadingCenter #F5F5F5
+rectangle "CircularProgressIndicator\n<<StatefulWidget>>" as LoadingIndicator #FFE3B3
+
+rectangle "Center" as ErrorCenter #F5F5F5
+rectangle "Padding" as ErrorPadding #F5F5F5
+rectangle "Column\nエラー表示" as ErrorColumn #F5F5F5
+rectangle "Text\nエラーメッセージ\n<<StatelessWidget>>" as ErrorText #DCEEFF
+rectangle "SizedBox\n間隔" as ErrorSpacer #F5F5F5
+rectangle "FilledButton\n<<StatefulWidget>>" as RetryButton #FFE3B3
+rectangle "Text\n「再試行」\n<<StatelessWidget>>" as RetryText #DCEEFF
+
+Main --> MyApp : runApp(MyApp)
+MyApp --> MaterialApp : build()
+MaterialApp --> CameraScreen : home
+CameraScreen --> CameraScreenState : createState()
+CameraScreenState --> Scaffold : build()
+
+Scaffold --> SafeArea : body
+SafeArea --> RootColumn : child
+RootColumn --> CameraExpanded : children[0]
+CameraExpanded --> CameraBox : child
+CameraBox --> BuildCameraRegion : child
+RootColumn --> ConstructionExpanded : children[1]
+ConstructionExpanded --> ConstructionBox : child
+ConstructionBox --> ConstructionCenter : child
+ConstructionCenter --> ConstructionText : child
+
+BuildCameraRegion ..> PreviewFittedBox : 初期化済み
+PreviewFittedBox --> PreviewSizedBox : child
+PreviewSizedBox --> CameraPreview : child
+
+BuildCameraRegion ..> LoadingCenter : 読み込み中
+LoadingCenter --> LoadingIndicator : child
+
+BuildCameraRegion ..> ErrorCenter : エラー
+ErrorCenter --> ErrorPadding : child
+ErrorPadding --> ErrorColumn : child
+ErrorColumn --> ErrorText : children[0]
+ErrorColumn --> ErrorSpacer : children[1]
+ErrorColumn --> RetryButton : children[2]
+RetryButton --> RetryText : child
+
+legend bottom
+|= 色 |= 種別 |
+|<#FFE3B3>| StatefulWidget |
+|<#DCEEFF>| StatelessWidget |
+|<#F5F5F5>| その他の Widget |
+|<#ECEFF1>| エントリーポイント / State / ヘルパーメソッド |
+endlegend
+
+note as Scope
+  main.dart 内で直接生成される Widget と、
+  _buildCameraRegion() の返却分岐を対象とする。
+  Flutter やプラグインが内部生成する Widget は省略。
+end note
+
+@enduml
