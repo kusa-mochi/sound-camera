@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:camera/camera.dart';
 import 'package:material_ui/material_ui.dart';
 
+import 'src/tempo_pixel_sampler.dart';
+
 typedef CameraLoader = Future<List<CameraDescription>> Function();
 
 void main() {
@@ -39,13 +41,17 @@ class CameraScreen extends StatefulWidget {
 class _CameraScreenState extends State<CameraScreen>
     with WidgetsBindingObserver {
   static const int _minimumTempo = 10;
-  static const int _maximumTempo = 300;
+  static const int _maximumTempo = 250;
 
   CameraController? _controller;
   Object? _error;
   bool _isLoading = true;
   bool _isDisposed = false;
   int _tempo = 100;
+  final Stopwatch _pixelSamplingClock = Stopwatch();
+  late final TempoPixelSampler _pixelSampler = TempoPixelSampler(
+    () => _pixelSamplingClock.elapsedMicroseconds,
+  );
   Future<void> _cameraOperations = Future<void>.value();
 
   @override
@@ -124,12 +130,37 @@ class _CameraScreenState extends State<CameraScreen>
         return;
       }
 
-      _controller = controller;
+      if (!controller.supportsImageStreaming()) {
+        throw CameraException(
+          'ImageStreamingNotSupported',
+          'The camera does not support image streaming.',
+        );
+      }
+
+      final initializedController = controller;
+      _controller = initializedController;
+      _pixelSamplingClock
+        ..reset()
+        ..start();
+      _pixelSampler.reset();
+      await initializedController.startImageStream(
+        (image) => _storePixelValues(initializedController, image),
+      );
+
+      if (!mounted || _isDisposed) {
+        _controller = null;
+        await _disposeController(initializedController);
+        return;
+      }
+
       controller = null;
       setState(() {
         _isLoading = false;
       });
     } catch (error) {
+      if (identical(_controller, controller)) {
+        _controller = null;
+      }
       await _disposeController(controller);
       if (!mounted || _isDisposed) {
         return;
@@ -152,6 +183,24 @@ class _CameraScreenState extends State<CameraScreen>
       return;
     }
 
+    _pixelSamplingClock.stop();
+    _pixelSampler.reset();
+
+    if (controller.value.isStreamingImages) {
+      try {
+        await controller.stopImageStream();
+      } catch (error, stackTrace) {
+        FlutterError.reportError(
+          FlutterErrorDetails(
+            exception: error,
+            stack: stackTrace,
+            library: 'sound_camera',
+            context: ErrorDescription('while stopping the camera image stream'),
+          ),
+        );
+      }
+    }
+
     try {
       await controller.dispose();
     } catch (error, stackTrace) {
@@ -166,6 +215,17 @@ class _CameraScreenState extends State<CameraScreen>
     }
   }
 
+  void _storePixelValues(CameraController controller, CameraImage image) {
+    if (!mounted || _isDisposed || !identical(_controller, controller)) {
+      return;
+    }
+
+    _pixelSampler.captureIfDue(
+      image.planes.map((plane) => plane.bytes),
+      _tempo,
+    );
+  }
+
   String _cameraErrorMessage(Object error) {
     if (error is! CameraException) {
       return 'カメラを開始できませんでした。';
@@ -177,6 +237,7 @@ class _CameraScreenState extends State<CameraScreen>
         'カメラへのアクセスが許可されていません。端末の設定から許可してください。',
       'CameraAccessDenied' => 'カメラへのアクセスが拒否されました。',
       'CameraAccessRestricted' => 'カメラへのアクセスが制限されています。',
+      'ImageStreamingNotSupported' => 'この端末ではカメラ映像の画素取得に対応していません。',
       _ => 'カメラを開始できませんでした。',
     };
   }
